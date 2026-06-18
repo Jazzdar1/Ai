@@ -2008,6 +2008,16 @@ async def stream_agent_loop(
     if _relevant_tools is not None and active_document is not None:
         _relevant_tools.update({"edit_document", "update_document", "suggest_document"})
 
+    # Surface git/forge when the workspace is a git repo (.git dir or file).
+    # Admin/plan-mode gating still applies downstream.
+    if _relevant_tools is not None and workspace:
+        try:
+            import os as _os
+            if _os.path.exists(_os.path.join(_os.path.realpath(workspace), ".git")):
+                _relevant_tools.update({"git", "forge"})
+        except OSError:
+            pass
+
     # The skill index injected by _build_system_prompt tells the model to
     # call `manage_skills action=view`, and Jaccard-matched skills are pasted
     # into the prompt as procedures to follow — but neither path goes through
