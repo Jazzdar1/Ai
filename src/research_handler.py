@@ -159,8 +159,8 @@ class ResearchHandler:
                 temperature=0.1,
                 max_tokens=200,
                 headers=llm_headers,
-                timeout=15,
-                max_retries=1,
+                timeout=120,
+                max_retries=3,
             )
             query = strip_thinking(response).strip().strip('"\'')
             if query and len(query) > 5:
@@ -186,8 +186,8 @@ class ResearchHandler:
                 temperature=0.3,
                 max_tokens=1024,
                 headers=llm_headers,
-                timeout=30,
-                max_retries=1,
+                timeout=180,
+                max_retries=3,
             )
             response = strip_thinking(response)
 
@@ -729,8 +729,8 @@ class ResearchHandler:
                 temperature=0,
                 max_tokens=5,
                 headers=headers,
-                timeout=15,
-                max_retries=1,
+                timeout=180,
+                max_retries=3,
             )
             logger.info(f"Endpoint probe OK: {model}")
         except Exception as e:
