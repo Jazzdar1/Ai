@@ -729,8 +729,8 @@ class ResearchHandler:
                 temperature=0,
                 max_tokens=5,
                 headers=headers,
-                timeout=15,
-                max_retries=1,
+                timeout=180,
+                max_retries=3,
             )
             logger.info(f"Endpoint probe OK: {model}")
         except Exception as e:
