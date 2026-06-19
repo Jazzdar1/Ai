@@ -2457,18 +2457,6 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                   try { card.focus(); } catch (_) {}
                 }
 
-              } else if (json.type === 'plan_update') {
-                if (_isBg) continue;
-                // Agent wrote back to the plan (ticked a step / revised). Update
-                // the stored plan + live-refresh the docked plan window.
-                const _pu = (json.data && json.data.plan) ? json.data.plan : '';
-                /* - TODO:
-                 * //if (_pu) _setStoredPlan(_pu); 
-                 * "The plan write-back is now silently disabled rather than fixed.
-                 * Worth a tracked TODO/issue to actually wire plan persistence
-                 * ...plan_update event still arrives from the backend." #4549 
-		 */
-
               } else if (json.type === 'agent_step') {
                 if (_isBg) continue;
                 _cancelThinkingTimer();
