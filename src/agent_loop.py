@@ -9,6 +9,7 @@ The LLM decides when to use tools by writing fenced code blocks.
 import asyncio
 import collections
 import json
+import os
 import re
 import time
 import logging
@@ -843,6 +844,89 @@ def _classify_agent_request(messages: List[Dict], last_user: str) -> Dict[str, o
         "domains": domains,
         "retrieval_query": retrieval_query,
     }
+
+
+async def _llm_classify_domains(query: str, owner: Optional[str] = None, latest_msg: Optional[str] = None) -> Set[str]:
+    """Use the utility model to classify a query into domains.
+
+    Called when ODYSSEUS_DOMAIN_CLASSIFIER=llm or as a fallback when the
+    regex-based classifier found no domains for a non-continuation query.
+
+    When latest_msg is provided, it is separated from the conversation
+    history so the LLM can weigh the current request against prior context
+    — prevents short keywords like "internet" from being drowned by
+    domain-heavy history.
+    """
+    from src.endpoint_resolver import resolve_endpoint
+    from src.llm_core import llm_call_async
+
+    ep_url, ep_model, headers = resolve_endpoint("utility", owner=owner)
+    if not ep_url or not ep_model:
+        return set()
+
+    valid_domains = sorted(_DOMAIN_TOOL_MAP.keys())
+    if latest_msg and latest_msg != query:
+        history = query[:400] if len(query) > 400 else query
+        prompt = (
+            "Output ONLY a comma-separated list from: "
+            + ", ".join(valid_domains) + ".\n"
+            "If none match, output exactly: none\n"
+            "Do NOT translate, explain, or add any other text.\n\n"
+            f"Conversation history:\n\"{history}\"\n\n"
+            f"Latest request:\n\"{latest_msg[:200]}\"\n\n"
+            "Classify the latest request.\n"
+            "Categories:"
+        )
+    else:
+        prompt = (
+            "Output ONLY a comma-separated list from: "
+            + ", ".join(valid_domains) + ".\n"
+            "If none match, output exactly: none\n"
+            "Do NOT translate, explain, or add any other text.\n\n"
+            f"Recent conversation:\n\"{query[:500]}\"\n\n"
+            "Classify the latest request.\n"
+            "Categories:"
+        )
+
+    _DOMAIN_HINTS = (
+        "Classify messages into domain categories. "
+        "web = search, weather, news, lookups. "
+        "contacts = phone, address book. "
+        "email = mail, inbox, send. "
+        "documents = writing, editing. "
+        "notes_calendar_tasks = reminders, events, todos. "
+        "cookbook = models, serving, GPU. "
+        "files = directories, code, git, shell. "
+        "ui = panels, settings, theme. "
+        "sessions = chat history. "
+        "settings = configuration. "
+        "Output ONLY the categories or none."
+    )
+
+    try:
+        raw = await llm_call_async(
+            url=ep_url, model=ep_model,
+            messages=[
+                {"role": "system", "content": _DOMAIN_HINTS},
+                {"role": "user", "content": prompt},
+            ],
+            headers=headers, temperature=0.0, max_tokens=200, timeout=10,
+        )
+    except Exception as e:
+        logger.warning(f"[llm-domain] Classification call failed: {e}")
+        return set()
+
+    raw = (raw or "").strip().lower()
+    if raw == "none" or not raw:
+        return set()
+
+    result: Set[str] = set()
+    for part in raw.split(","):
+        part = part.strip()
+        if part in _DOMAIN_TOOL_MAP:
+            result.add(part)
+    logger.info(f"[llm-domain] Classified {query[:80]!r} -> {sorted(result)}")
+    return result
 
 
 def _recent_context_for_retrieval(messages: List[Dict], max_user: int = 3, max_chars: int = 600) -> str:
@@ -1889,7 +1973,46 @@ async def stream_agent_loop(
     _t0 = time.time()
     _needs_admin = _detect_admin_intent(messages)
     _last_user = _extract_last_user_message(messages)
+
+    # Domain classifier selection: ODYSSEUS_DOMAIN_CLASSIFIER=llm uses the
+    # utility model for language-agnostic classification.  Otherwise the
+    # English regex classifier runs (with optional LLM fallback on miss).
+    _use_llm_classifier = os.getenv("ODYSSEUS_DOMAIN_CLASSIFIER", "") == "llm"
+
     _intent = _classify_agent_request(messages, _last_user)
+    if _use_llm_classifier and _last_user:
+        # LLM owns classification — always feed it conversation context
+        # so multi-language follow-ups ("Fai tutto tu", "Sì", "Fallo")
+        # inherit domain from prior turns.
+        _llm_query = _recent_context_for_retrieval(messages)
+        try:
+            _llm_domains = await asyncio.wait_for(
+                _llm_classify_domains(_llm_query, owner=owner, latest_msg=_last_user),
+                timeout=5,
+            )
+        except (asyncio.TimeoutError, Exception):
+            _llm_domains = set()
+        _intent["domains"] = _llm_domains
+        _intent["low_signal"] = not bool(_llm_domains)
+        _intent["retrieval_query"] = _llm_query
+    elif not _intent.get("domains") and not _intent.get("continuation") and _last_user:
+        # Regex found nothing — try LLM as a fallback with context.
+        _llm_query = _recent_context_for_retrieval(messages)
+        try:
+            _llm_domains = await asyncio.wait_for(
+                _llm_classify_domains(_llm_query, owner=owner, latest_msg=_last_user),
+                timeout=5,
+            )
+        except (asyncio.TimeoutError, Exception):
+            _llm_domains = set()
+        if _llm_domains:
+            _intent["domains"] = _llm_domains
+            _intent["low_signal"] = False
+            _intent["retrieval_query"] = _llm_query
+            logger.info(
+                "[agent-intent] LLM fallback added domains: %s",
+                sorted(_llm_domains),
+            )
     # Tool retrieval uses the latest message by default. It may inherit recent
     # user turns only for explicit continuations ("yes", "do it", "1").
     _retrieval_query = str(_intent.get("retrieval_query") or _last_user)
